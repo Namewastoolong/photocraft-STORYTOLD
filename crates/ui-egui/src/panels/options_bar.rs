@@ -35,6 +35,8 @@ pub(crate) use popup_focus::editor_asked as popup_focus_editor_asked;
 pub(crate) use popup_focus::hand_back as hand_back_popup_focus;
 pub(crate) mod selection;
 mod tool_preset_picker;
+#[cfg(test)]
+pub(crate) use tool_preset_picker::forget_resized as forget_tool_preset_picker_resized;
 pub(crate) use tool_preset_picker::raw_keys as tool_preset_picker_keys;
 
 /// The right-click menu of the tool icon.
@@ -290,6 +292,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui, hint: Option<&'static str>) 
         return;
     }
     if crate::distort_ui::options_bar(app, ui) {
+        return;
+    }
+    if crate::canvas::compare_split::options_bar(app, ui) {
         return;
     }
     // While Fill is open the bar is the Eyedropper's (`canvas_input::shown_tool`); the selected tool stays.
