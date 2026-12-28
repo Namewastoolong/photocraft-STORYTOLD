@@ -1241,6 +1241,10 @@ fn shape_place(app: &PhotocraftApp, key: &str, at: Option<Pos2>) -> Value {
         let side = (d.doc.size.width.min(d.doc.size.height) as f64 * 0.3).max(8.0);
         params["rect"] = json!([c.x - side / 2.0, c.y - side / 2.0, side, side]);
     }
+    // A drop onto the canvas is the reference's one "Make Shape from Path" step (#31961).
+    if at.is_some() {
+        params["historyName"] = json!("Make Shape from Path");
+    }
     params
 }
 
@@ -2541,11 +2545,9 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             }
             Act::Run(command, params) => {
                 let chosen = shapes_before_edit(app, panel, &event, &params);
-                // Picking a pattern is an explicit choice for the active tool too: the Pattern
-                // Stamp keeps its own pattern now (#12868), so a panel pick that only changed the
-                // shared selection would leave the next stroke painting the old one.
+                // The Pattern Stamp keeps its own pattern (#12868), and a pick in the panel sets it whatever tool is
+                // active, also with no document open (#31574).
                 if command == "pattern.presets.select"
-                    && app.ui.tool == Tool::PatternStamp
                     && let Some(id) = params.get("pattern").and_then(Value::as_str)
                 {
                     app.ui.tool_options.pattern_stamp_pattern = Some(id.to_string());
@@ -3267,6 +3269,9 @@ mod tests;
 #[cfg(test)]
 #[path = "preset_browser/custom_shape_duplicate_tests.rs"]
 mod custom_shape_duplicate_tests;
+#[cfg(test)]
+#[path = "shapes_drop_history_tests.rs"]
+mod shapes_drop_history_tests;
 
 #[cfg(test)]
 #[path = "shape_picker_groups_tests.rs"]
