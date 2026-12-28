@@ -1,6 +1,6 @@
 //! The Move tool's Align and Distribute controls (Photoshop shows them whenever the Move tool is
 //! active; they enable once enough layers are selected). The framework's `AlignBar` lays out the
-//! buttons and the More menu; each fired `AlignAction` runs the matching `layer.align.*` /
+//! buttons and the panel of icons More opens; each fired `AlignAction` runs the matching `layer.align.*` /
 //! `layer.distribute.*` command through the app's command sources ([`run_fired`]), the aligns with
 //! Align To ([`align_params`], #10337). Align To follows the bar, then the gear with the Move tool's
 //! three hover and group toggles (#11381).
@@ -122,7 +122,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 /// The align bar's props: the enabled state of each of its actions, the language and the settings revision, which
-/// are all it shows (an open More menu is an overlay, and input on the bar runs it).
+/// are all it shows (the open More panel is an overlay, and input on the bar runs it).
 #[derive(MemoProps)]
 struct BarKey {
     enabled: Vec<bool>,
