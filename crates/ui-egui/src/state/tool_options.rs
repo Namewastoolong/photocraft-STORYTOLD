@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use craft::behavior::geometry::Constraint;
 use craft::color_ui::ui::EyedropperOptions;
 use craft::draw::ui::crop::{CropSettings, CropSizeFields};
+use craft::draw::ui::shape_drag::BoxConstraints;
 use craft::draw::ui::{PathOptionsSettings, TransformSettings, VectorMode};
 use craft::imaging::ui::select::MagneticSettings;
 use craft::ui::runtime::env::UnitKind;
@@ -11,6 +12,8 @@ use craft::ui::contract::PlainData;
 
 use super::tool::Tool;
 use super::{Deserialize, Serialize};
+
+mod stroke_memory;
 
 /// Object Selection › gear › Object Finder Mode (#12857).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
@@ -714,6 +717,9 @@ pub struct ToolOptions {
     /// tab) instead of the foreground / background colour; `None` = the colour.
     pub shape_fill_gradient: Option<photocraft_doc::Fill>,
     pub shape_stroke_gradient: Option<photocraft_doc::Fill>,
+    /// The stroke of the group (the Pen tools, or all other tools) that is not active.
+    /// `None`: settings from a build with one stroke for all tools, kept until a shape tool is reset.
+    pub(crate) shape_stroke_memory: Option<stroke_memory::StrokeMemory>,
     pub corner_radius: f32,
     /// The unit the Shape bar's stroke width shows, picked from its units menu or named by a typed length (#16812);
     /// the width itself stays in pixels.
@@ -756,6 +762,9 @@ pub struct ToolOptions {
     pub rect_ratio_height: f32,
     /// Rectangle tool › gear › From Center: every drag draws from its centre. Off to start.
     pub rect_from_center: bool,
+    /// Ellipse tool › gear (#13233), its own settings apart from the Rectangle's: how a drag sizes the ellipse and
+    /// From Center, which OK in Create Ellipse with From Center on turns on too.
+    pub ellipse_gear: BoxConstraints,
     /// Freeform Pen › Curve Fit: how far (px) the fitted path may stray from the pointer trace.
     #[serde(default = "default_curve_fit")]
     pub curve_fit: f32,
@@ -764,7 +773,7 @@ pub struct ToolOptions {
     #[serde(default = "yes")]
     pub pen_auto_add_delete: bool,
     /// Pen › gear › Path Options: the rubber band (off by default, as in Photoshop, #12900), the
-    /// path colour and the line thickness.
+    /// path colour and the line thickness. The Ellipse's gear edits the last two as well (#13233).
     #[serde(default)]
     pub path_options: PathOptionsSettings,
     /// Path Selection › Constrain Path Dragging, off by default (#13279). Reset Tool clears it. It
@@ -1259,13 +1268,14 @@ impl Default for ToolOptions {
             shape_mode: VectorMode::Shape,
             shape_fill: true,
             shape_fill_color: [0.0, 0.0, 0.0, 1.0],
-            stroke_width: 0.0,
-            shape_stroke_color: [1.0, 1.0, 1.0, 1.0],
+            stroke_width: 1.0,
+            shape_stroke_color: [0.0, 0.0, 0.0, 1.0],
             shape_fill_cmyk: None,
             shape_stroke_cmyk: None,
             shape_stroke: Default::default(),
             shape_fill_gradient: None,
             shape_stroke_gradient: None,
+            shape_stroke_memory: Some(Default::default()),
             corner_radius: 0.0,
             shape_stroke_width_unit: UnitKind::Pixels,
             shape_radius_unit: UnitKind::Pixels,
@@ -1286,6 +1296,7 @@ impl Default for ToolOptions {
             rect_ratio_width: 1.0,
             rect_ratio_height: 1.0,
             rect_from_center: false,
+            ellipse_gear: BoxConstraints::default(),
             curve_fit: default_curve_fit(),
             pen_auto_add_delete: true,
             path_options: PathOptionsSettings::default(),

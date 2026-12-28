@@ -159,6 +159,7 @@ fn reset_all(app: &mut PhotocraftApp) {
     app.ui.frame_tool = Default::default();
     let zoom_in = app.ui.tool_options.zoom_in;
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
+    app.ui.tool_options.sync_shape_stroke(app.ui.tool);
     // Resize Windows to Fit (Preferences › Zoom Resizes Windows) goes back to off (#18192).
     app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
     app.ui.artboard_tool = Default::default();
@@ -223,9 +224,9 @@ fn kept_by_reset_tool(tool: Tool) -> &'static [&'static str] {
         Tool::PathSelection => &["path_select_all_layers"],
         // The units the Shape bar shows its stroke width and Radius in (#16812) are not measured for Reset Tool: they
         // keep what they hold, as they did before they were listed.
-        Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {
-            &["shape_stroke_width_unit", "shape_radius_unit"]
-        }
+        Tool::Line | Tool::Rectangle | Tool::Triangle | Tool::Polygon | Tool::Star | Tool::CustomShape => &["shape_stroke_width_unit", "shape_radius_unit"],
+        // The Path Options in its gear are the Pen's too (#13233): resetting the Ellipse leaves them.
+        Tool::EllipseShape => &["shape_stroke_width_unit", "shape_radius_unit", "path_options"],
         _ => &[],
     }
 }
@@ -245,6 +246,9 @@ pub fn reset_options(o: &mut ToolOptions, tool: Tool) {
     let kept = kept_by_reset_tool(tool);
     if keys.is_empty() {
         return;
+    }
+    if keys.contains(&"stroke_width") {
+        o.prepare_shape_stroke_reset(tool);
     }
     // A tool whose every option Reset Tool keeps rebuilds nothing: the round
     // trip below would clear the options serde skips, such as the Adjustment Brush's followed adjustment.
@@ -513,7 +517,31 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
             triangle_corner_radius,
             line_weight
         ),
-        Tool::EllipseShape | Tool::Polygon | Tool::Star | Tool::CustomShape => {
+        // The Ellipse's gear settings are its own (#13233).
+        Tool::EllipseShape => reset!(
+            shape_mode,
+            shape_path_op,
+            shape_fill,
+            shape_fill_color,
+            shape_fill_cmyk,
+            stroke_width,
+            shape_stroke_width_unit,
+            shape_radius_unit,
+            shape_stroke_color,
+            shape_stroke_cmyk,
+            shape_stroke,
+            shape_fill_gradient,
+            shape_stroke_gradient,
+            corner_radius,
+            align_edges,
+            polygon_sides,
+            star_points,
+            polygon_corner_radius,
+            line_weight,
+            ellipse_gear,
+            path_options,
+        ),
+        Tool::Polygon | Tool::Star | Tool::CustomShape => {
             reset!(
                 shape_mode,
                 shape_path_op,
@@ -580,7 +608,12 @@ mod tests {
                     .chain(ToolOptions::has_selection_mode(tool).then_some("selection_modes"))
             })
             .collect();
+        assert!(!listed.contains("shape_stroke_memory"), "internal group memory is not a preset option");
         for k in all.keys() {
+            // Group bookkeeping is restored with preferences, never owned or copied by a tool preset.
+            if k == "shape_stroke_memory" {
+                continue;
+            }
             assert!(listed.contains(k.as_str()), "{k} is no tool's option");
         }
         for k in listed {

@@ -202,14 +202,18 @@ fn name_altered_video_row(app: &PhotocraftApp, rows: &mut [Row]) {
     }
 }
 
-/// Edit › Free Transform reads Free Transform Path while it would transform a Work Path or saved path (#19685). Any
+/// Edit › Free Transform and Transform read Free Transform Path and Transform Path while they would transform a Work Path
+/// or saved path (#19685, #29673), and with no document open, as in the reference. Any
 /// anchor Direct Selection has selected, even one that spans no area and so still transforms the whole path today, is
 /// the Free Transform Points case (#13209, #19684), and the paths of shape layers and vector masks keep the plain
 /// label: the reference wasn't measured there.
-pub(super) fn free_transform_reads_path(app: &PhotocraftApp) -> bool {
+fn free_transform_reads_path(app: &PhotocraftApp) -> bool {
+    if app.session.active().is_none() {
+        return true;
+    }
     let ds = &app.ui.direct_selection;
     let anchors_selected = app.ui.tool == crate::state::Tool::DirectSelection && !ds.anchors.is_empty() && crate::direct_select::still_valid(app, ds);
-    !anchors_selected && crate::vector_ui::free_transform_path(app).is_some_and(|(params, _)| params["name"] != "layer" && params.get("anchors").is_none())
+    !anchors_selected && crate::vector_ui::transforms_document_path(app)
 }
 
 /// A live row shows the chord the runtime's keymap runs its command for (`commands::chord`: overrides included, a
@@ -274,6 +278,50 @@ fn apply_type_convert_slot(app: &PhotocraftApp, rows: &mut Vec<Row>) {
         item.label = label;
         // The row's own state already asked every rule, a running job's included.
         item.enabled = item.enabled && enabled;
+    }
+}
+
+/// Window › Workspace: saved workspaces form a block above the presets, by name, checked while current. Built-in
+/// workspaces the user deleted are not listed.
+fn workspace_rows(app: &PhotocraftApp, rows: &mut Vec<Row>, perspective_crop: bool) {
+    let set = &app.workspaces.set;
+    if !set.saved.is_empty()
+        && let Some(first) = rows.iter().position(|i| i.path == ["Window", "Workspace"])
+    {
+        let wp = ["Window", "Workspace"];
+        let entries = crate::workspace_ui::saved_by_name(set).into_iter().map(|w| {
+            let id = format!("window.workspace.{}", w.id);
+            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
+        });
+        // The separator parts them from the built-in ones, while any of those is left.
+        let separator = app.workspaces.listed_builtin().next().map(|_| Row::separator(&wp));
+        for (k, it) in entries.chain(separator).enumerate() {
+            rows.insert(first + k, it);
+        }
+    }
+    if !app.workspaces.deleted_builtin.is_empty() {
+        rows.retain(|row| !row.command.id.strip_prefix("window.workspace.").is_some_and(|id| app.workspaces.is_hidden(id)));
+    }
+}
+
+/// Image › Adjustments › Equalize reads Equalize… while it asks first, which it does with a selection (#30382). Greyed,
+/// by its own state or by the menu gate (an open dialog), it keeps the plain name.
+fn name_equalize_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    if let Some(item) = find(rows, crate::equalize_ui::COMMAND)
+        && item.enabled
+        && crate::equalize_ui::asks(app)
+        && super::allows(app, &item.command)
+    {
+        item.label.push('…');
+    }
+}
+
+/// Equalize's `label` translated. The ellipsis goes after the translated name: the catalogues have the name only without it.
+pub(super) fn translated_equalize_label(lang: crate::i18n::Lang, label: &str) -> String {
+    let id = crate::equalize_ui::COMMAND;
+    match label.strip_suffix('…') {
+        Some(name) => translated_menu_label(lang, id, name) + "…",
+        None => translated_menu_label(lang, id, label),
     }
 }
 
@@ -364,11 +412,6 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
     if let Some(item) = find(&mut rows, "edit.fade") {
         item.label = photocraft_engine::edit_menu_cmds::fade_menu_label(&app.session);
     }
-    if free_transform_reads_path(app)
-        && let Some(item) = find(&mut rows, "edit.freeTransform")
-    {
-        item.label = "Free Transform Path".into();
-    }
     // The File quick-export command uses the format selected in Export Preferences.
     // On the web it intentionally downloads PNG until the quick-export service supports
     // the other formats; the Layer quick-export command also always produces PNG.
@@ -416,20 +459,7 @@ pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
             rows.insert(after + 1 + k, it);
         }
     }
-    // Window › Workspace: saved workspaces form a block above the presets, by name, checked while current.
-    let set = &app.workspaces.set;
-    if !set.saved.is_empty()
-        && let Some(first) = rows.iter().position(|i| i.path == ["Window", "Workspace"])
-    {
-        let wp = ["Window", "Workspace"];
-        let entries = crate::workspace_ui::saved_by_name(set).into_iter().map(|w| {
-            let id = format!("window.workspace.{}", w.id);
-            Row::new(&wp, id.as_str(), w.name.clone()).kind(ItemKind::Check(set.current == w.id)).enabled(!perspective_crop)
-        });
-        for (k, it) in entries.chain(std::iter::once(Row::separator(&wp))).enumerate() {
-            rows.insert(first + k, it);
-        }
-    }
+    workspace_rows(app, &mut rows, perspective_crop);
     pixel_aspect_rows(app, &mut rows);
     // Keep the update command with the links, ahead of System Info and About.
     if let Some(at) = rows.iter().position(|i| i.command.id == "help.checkForUpdates") {
@@ -505,20 +535,39 @@ pub(crate) const FREE_TRANSFORM_POINTS: &str = "Free Transform Points";
 /// Edit › Transform's title then.
 pub(crate) const TRANSFORM_POINTS: &str = "Transform Points";
 
-/// Renames Edit › Transform in a menu path to the title it shows while the menu reads Transform Points.
-fn name_transform_points(path: &mut [String]) {
+/// Edit › Free Transform's label and Edit › Transform's title while they transform a path (#19685, #29673).
+pub(super) const FREE_TRANSFORM_PATH: &str = "Free Transform Path";
+pub(super) const TRANSFORM_PATH: &str = "Transform Path";
+
+/// What Edit › Free Transform and the Transform submenu read now, when it is not their catalogue names. An open box is
+/// named for what it holds; one still being prepared is a layer's.
+pub(super) fn transform_names(app: &PhotocraftApp) -> Option<(&'static str, &'static str)> {
+    let (points, path) = if let Some(open) = &app.ui.transform {
+        let params = open.path.as_ref()?;
+        let document_path = params["name"].is_string() && (params["name"] != "layer" || params["saved"] == true);
+        (params.get("anchors").is_some(), document_path)
+    } else if app.transform_preparing.is_some() {
+        return None;
+    } else {
+        (crate::vector_ui::free_transform_points(app), free_transform_reads_path(app))
+    };
+    if points { Some((FREE_TRANSFORM_POINTS, TRANSFORM_POINTS)) } else { path.then_some((FREE_TRANSFORM_PATH, TRANSFORM_PATH)) }
+}
+
+/// Renames Edit › Transform in a menu path to the title it shows now ([`transform_names`]).
+fn name_transform_submenu(path: &mut [String], title: &str) {
     if let [top, submenu, ..] = path
         && top == "Edit"
         && submenu == "Transform"
     {
-        *submenu = TRANSFORM_POINTS.into();
+        *submenu = title.into();
     }
 }
 
 /// `path`, by the catalogue's titles, as [`menu_rows`] names it now (#16902).
 pub(super) fn shown_path(app: &PhotocraftApp, mut path: Vec<String>) -> Vec<String> {
-    if crate::vector_ui::free_transform_points(app) {
-        name_transform_points(&mut path);
+    if let Some((_, title)) = transform_names(app) {
+        name_transform_submenu(&mut path, title);
     }
     path
 }
@@ -577,6 +626,7 @@ fn legacy_undo_block(app: &PhotocraftApp, rows: &mut Vec<Row>) {
 /// Edit › Menus applied (hidden rows and the rows of hidden submenus dropped, and the chosen colours set).
 pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     let mut rows = base_rows(app);
+    name_equalize_row(app, &mut rows);
     // Layer › New lists Layer from Background… while the document has a Background (or none is open) and Background
     // from Layer while it has none, in the same slot (#16761). The Keyboard Shortcuts dialog keeps both.
     let background = app.session.active().is_none_or(|st| st.doc.background().is_some());
@@ -596,14 +646,15 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
     };
     menu_customization(app).apply_showing(&mut rows, app.menu_show_all.full.as_deref(), show_all);
     // With anchors selected in Direct Selection, Add or Delete Anchor Point, ⌘T transforms only them: Edit › Free Transform reads
-    // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902).
+    // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902); with a path
+    // selected both name the path (#29673).
     // After Edit › Menus is applied, which names the submenu by its catalogue title.
-    if crate::vector_ui::free_transform_points(app) {
+    if let Some((label, title)) = transform_names(app) {
         for row in &mut rows {
             if row.command.id == "edit.freeTransform" {
-                row.label = FREE_TRANSFORM_POINTS.into();
+                row.label = label.into();
             }
-            name_transform_points(&mut row.path);
+            name_transform_submenu(&mut row.path, title);
         }
     }
     rows
@@ -810,6 +861,9 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
         // Replacing a workspace can change the case of its name and keeps its id.
         workspace.name.hash(&mut hasher);
     }
+    app.workspaces.deleted_builtin.hash(&mut hasher);
+    // A deleted workspace stays listed while it is current.
+    app.workspaces.set.current.hash(&mut hasher);
     photocraft_plugins::registry::revision().hash(&mut hasher);
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
@@ -834,6 +888,8 @@ fn build(app: &PhotocraftApp) -> Built {
         {
             // The built-in workspace's name is translated here, in the language the menu is built in.
             translated_reset_label(lang, name)
+        } else if row.command.id == crate::equalize_ui::COMMAND {
+            translated_equalize_label(lang, &row.label)
         } else {
             translated_menu_label(lang, &row.command.id, &row.label)
         };
@@ -852,11 +908,11 @@ fn build(app: &PhotocraftApp) -> Built {
     let mut bar = from_items(&TOP_MENUS, &rows);
     // A coloured submenu's own row, while the titles are still the English ones its id names.
     let mut customization = menu_customization(app);
-    // The Transform submenu's colour goes with it while it reads Transform Points (#16902).
-    if crate::vector_ui::free_transform_points(app)
+    // The Transform submenu's colour goes with it while it reads Transform Points (#16902) or Transform Path.
+    if let Some((_, title)) = transform_names(app)
         && let Some(color) = customization.submenu_colors.remove(&["Edit", "Transform"].map(String::from)[..])
     {
-        customization.submenu_colors.insert(["Edit", TRANSFORM_POINTS].map(String::from).to_vec(), color);
+        customization.submenu_colors.insert(["Edit", title].map(String::from).to_vec(), color);
     }
     customization.tint_submenus(&mut bar);
     set_scale_submenu_availability(&mut bar);

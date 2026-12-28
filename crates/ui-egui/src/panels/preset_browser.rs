@@ -1805,6 +1805,21 @@ fn visible_tool_preset(app: &PhotocraftApp) -> Option<String> {
 /// The Tool Presets panel menu's rows, in the reference application's order; the saved sets come last, by name, each
 /// under its file name.
 pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let mut rows = tool_presets_fixed_rows();
+    let saved = tool_preset_sets::listed(app);
+    if !saved.is_empty() {
+        rows.push(PanelRow::Separator);
+    }
+    for (name, path) in saved.iter() {
+        let mut command = CommandRef::from(ToolPresetsCommand::SavedSet);
+        command.params = json!({"path": path});
+        rows.push(PanelRow::Labelled(name.clone().into(), command));
+    }
+    rows
+}
+
+/// The rows of [`tool_presets_rows`] that are there whatever sets the user saved.
+pub(crate) fn tool_presets_fixed_rows() -> Vec<PanelRow> {
     use ToolPresetsCommand as C;
     let groups: [&[ToolPresetsCommand]; 9] = [
         &[C::New],
@@ -1824,15 +1839,6 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         }
         rows.extend(group.iter().map(|&command| PanelRow::Command(CommandRef::from(command))));
     }
-    let saved = photocraft_engine::presets::tools::saved_sets(&app.session);
-    if !saved.is_empty() {
-        rows.push(PanelRow::Separator);
-    }
-    for (name, path) in saved {
-        let mut command = CommandRef::from(C::SavedSet);
-        command.params = json!({"path": path});
-        rows.push(PanelRow::Labelled(name.into(), command));
-    }
     rows
 }
 
@@ -1841,12 +1847,8 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 /// the saved sets, which a picker entry cannot name, are not among them.
 pub(crate) fn tool_presets_menu_entries(app: &PhotocraftApp) -> Vec<Entry<ToolPresetsCommand>> {
     let states = ToolPresetsMenuFacts::of(app).states();
-    let mut rows = tool_presets_rows(app);
-    rows.retain(|row| !matches!(row, PanelRow::Labelled(..)));
-    while matches!(rows.last(), Some(PanelRow::Separator)) {
-        rows.pop();
-    }
-    rows.into_iter()
+    tool_presets_fixed_rows()
+        .into_iter()
         .filter_map(|row| match row {
             PanelRow::Command(command) => {
                 let value = ToolPresetsCommand::from_ref(&command)?;
@@ -1875,8 +1877,6 @@ struct ToolPresetsMenuFacts {
     style: ToolPresetsListStyle,
     /// The interface language: the states carry translated titles.
     lang: String,
-    /// The saved sets' paths: each has its own row.
-    saved_sets: Vec<String>,
 }
 
 impl ToolPresetsMenuFacts {
@@ -1890,7 +1890,6 @@ impl ToolPresetsMenuFacts {
             current_tool_only: current_tool_only(app),
             style: tool_presets_list_style(app),
             lang: crate::i18n::current().code().to_owned(),
-            saved_sets: app.session.presets().tool_preset_sets.clone(),
         }
     }
 
@@ -1915,13 +1914,14 @@ impl ToolPresetsMenuFacts {
 
 /// The state of each command the Tool Presets menu offers, derived from [`ToolPresetsMenuFacts`].
 /// Every state carries its row's translated title, so the cache is keyed by the language too and a language switch
-/// refreshes the menu.
+/// refreshes the menu. A saved set's row needs no state (it is always enabled and carries its own label), so these states,
+/// which every frame asks for, never read the folder.
 pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crate::app::framework::SourceStates> {
     let facts = ToolPresetsMenuFacts::of(app);
     crate::app::framework::derived_states(app, name, &facts, || {
         let mut states = facts.states();
-        for command in tool_presets_rows(app).into_iter().filter_map(|row| match row {
-            PanelRow::Command(command) | PanelRow::Labelled(_, command) => Some(command),
+        for command in tool_presets_fixed_rows().into_iter().filter_map(|row| match row {
+            PanelRow::Command(command) => Some(command),
             _ => None,
         }) {
             if !states.iter().any(|(listed, _)| *listed == command) {
@@ -1931,8 +1931,7 @@ pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str
         states
             .into_iter()
             .map(|(command, state)| {
-                // A saved set's row is titled by its file name.
-                let title = ToolPresetsCommand::from_ref(&command).filter(|c| *c != ToolPresetsCommand::SavedSet).map(tool_presets_title);
+                let title = ToolPresetsCommand::from_ref(&command).map(tool_presets_title);
                 (
                     command,
                     match title {
@@ -2545,11 +2544,9 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             }
             Act::Run(command, params) => {
                 let chosen = shapes_before_edit(app, panel, &event, &params);
-                // Picking a pattern is an explicit choice for the active tool too: the Pattern
-                // Stamp keeps its own pattern now (#12868), so a panel pick that only changed the
-                // shared selection would leave the next stroke painting the old one.
+                // The Pattern Stamp keeps its own pattern (#12868), and a pick in the panel sets it whatever tool is
+                // active, also with no document open (#31574).
                 if command == "pattern.presets.select"
-                    && app.ui.tool == Tool::PatternStamp
                     && let Some(id) = params.get("pattern").and_then(Value::as_str)
                 {
                     app.ui.tool_options.pattern_stamp_pattern = Some(id.to_string());

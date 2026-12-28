@@ -85,9 +85,10 @@ impl VectorTools {
     }
 }
 
-/// The View › Snap To kinds a Shape-tool drag snaps to: guides, the grid and the canvas centre, not other layers' edges
-/// and centres (#16864), the canvas edges (#19816) or the selection (#32891), as in the reference application.
-const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Selection);
+/// The View › Snap To kinds a Shape-tool drag snaps to: guides and the grid, not other layers' edges and centres
+/// (#16864), the canvas edges (#19816), the canvas centre (#32904) or the selection (#32891), as in the reference
+/// application.
+const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Center).without(SnapKind::Selection);
 
 /// Which of the family's tools a pass runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,10 +118,11 @@ fn configure(app: &PhotocraftApp, state: &mut VectorTools) -> Which {
             .star_ratio(ratio)
             .line_weight(f64::from(o.line_weight))
             .mode(o.shape_mode);
-        // The gear belongs to the Rectangle tool alone.
-        if tool == Tool::Rectangle {
-            options = options.constraints(super::shapes::constraints_of(o));
+        if let Some(constraints) = super::shapes::constraints_of(o, tool) {
+            options = options.constraints(constraints);
         }
+        // The Ellipse's gear offers the Path Options, so its live outline follows them.
+        state.shapes.path_options((tool == Tool::EllipseShape).then_some(o.path_options));
         state.shapes.options(options).snapping(SHAPE_SNAP).box_pixels(crate::canvas::snap_ui::box_pixels(app)).preview(true);
         return Which::Shapes;
     }

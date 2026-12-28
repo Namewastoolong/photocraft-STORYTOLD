@@ -28,7 +28,9 @@ use crate::history_keys;
 struct BarOpen {
     path_options: bool,
     arrows: bool,
-    rect_gear: bool,
+    box_gear: bool,
+    /// The tool the bar last showed: another one starts with its gear closed.
+    tool: Option<Tool>,
 }
 
 /// A label from a translated string.
@@ -50,6 +52,8 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 const PEN_MODES: [(VectorMode, bool); 3] = [(VectorMode::Shape, true), (VectorMode::Path, true), (VectorMode::Pixels, false)];
 const OTHER_PEN_MODES: [(VectorMode, bool); 2] = [(VectorMode::Path, true), (VectorMode::Shape, true)];
 const SHAPE_TOOL_MODES: [(VectorMode, bool); 2] = [(VectorMode::Shape, true), (VectorMode::Path, true)];
+/// While the Quick Mask or an alpha channel is edited there is no shape layer to draw (#33437).
+const CHANNEL_SHAPE_MODES: [(VectorMode, bool); 3] = [(VectorMode::Shape, false), (VectorMode::Path, true), (VectorMode::Pixels, true)];
 const SHAPE_ONLY: [(VectorMode, bool); 1] = [(VectorMode::Shape, true)];
 
 /// Options bar for vector tools; false for other tools.
@@ -72,6 +76,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool) -> bo
 
 /// The cells of the bar for `tool`.
 fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpen) {
+    if open.tool.replace(tool) != Some(tool) {
+        open.box_gear = false;
+    }
     let target = selected_shape(&app.session);
     let path_tool = matches!(tool, Tool::PathSelection | Tool::DirectSelection);
     // Select: which layers' shapes a press picks, one choice for both tools and first on their bars (#13272, #33164).
@@ -111,7 +118,17 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
     if is_shape_tool(tool) {
         // Shape draws a shape layer, Path adds the outline to the work path (#9453).
-        VectorModeSelect::new(bind_tracked!(app.ui.tool_options => shape_mode), &SHAPE_TOOL_MODES).show(ui);
+        if photocraft_engine::channel_cmds::edits_channel(&app.session) {
+            let shown = drawing_mode(app);
+            let mut mode = shown;
+            VectorModeSelect::new(Bind::bound(&mut mode), &CHANNEL_SHAPE_MODES).show(ui);
+            // Pixels is what Shape mode means here, so Shape is what is kept: it is back once the layers are edited again.
+            if mode != shown {
+                app.ui.tool_options.shape_mode = if mode == VectorMode::Path { VectorMode::Path } else { VectorMode::Shape };
+            }
+        } else {
+            VectorModeSelect::new(bind_tracked!(app.ui.tool_options => shape_mode), &SHAPE_TOOL_MODES).show(ui);
+        }
         if draws_path(&app.ui.tool_options) {
             Divider::vertical().show(ui);
             make_buttons(app, ui);
@@ -119,24 +136,35 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     }
     Divider::vertical().show(ui);
     // The Shape tools' Path mode hides Fill and Stroke (an outline has no paint); the tool's
-    // geometry, the Line's arrowheads included, stays.
-    let paint = !(is_shape_tool(tool) && draws_path(&app.ui.tool_options));
+    // geometry, the Line's arrowheads included, stays. A mask or channel takes the foreground colour instead.
+    let into_channel = shape_tool_paints_channel(app);
+    let paint = !(is_shape_tool(tool) && draws_path(&app.ui.tool_options)) && !into_channel;
     crate::shape_options::options_bar(app, ui, tool, paint);
     if is_shape_tool(tool) {
         // Path operations, alignment and arrangement, in Shape and Path mode.
         Divider::vertical().show(ui);
-        path_operations_menu(app, ui);
+        ui.add_enabled_ui(!into_channel, |ui| path_operations_menu(app, ui));
         path_alignment_menu(app, ui);
         path_arrangement_menu(app, ui);
     }
-    if tool == Tool::Rectangle {
-        // The gear: what a drag is kept to (square, fixed size, proportional) and From Center.
+    if let Some(gear) = super::shapes::constraints_of(&app.ui.tool_options, tool) {
+        // The gear: what a drag is kept to (square or circle, fixed size, proportional) and From Center. The Ellipse's
+        // leads with the Path Options it shares with the Pen (#13233).
         Divider::vertical().show(ui);
         let ppi = document_ppi(app);
-        let gear = super::shapes::constraints_of(&app.ui.tool_options);
-        let out = fw::BoxConstraintsPopover::new(Bind::given(gear), Bind::bound(&mut open.rect_gear), ppi).show(ui);
+        let mut popover = fw::BoxConstraintsPopover::new(Bind::given(gear), Bind::bound(&mut open.box_gear), ppi).kind(super::kind_of(tool));
+        if tool == Tool::EllipseShape {
+            popover = popover.path_options(app.ui.tool_options.path_options);
+        }
+        let out = popover.show(ui);
         if let Some(picked) = out.edits.iter().rev().find_map(EditEvent::value) {
-            super::shapes::store_constraints(&mut app.ui.tool_options, picked);
+            super::shapes::store_constraints(&mut app.ui.tool_options, tool, picked);
+        }
+        if let Some(path_options) = out.path_options {
+            app.ui.tool_options.path_options = path_options;
+        }
+        if out.pick_color.is_some() {
+            pick_path_color(app, ui);
         }
         if let Some(alert) = out.out_of_range {
             crate::option_cells::range_alert(app, ui, &alert);
@@ -172,6 +200,15 @@ fn bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, open: &mut BarOpe
     if is_shape_tool(tool) {
         Divider::vertical().show(ui);
         super::alignment::shape_tool_option(app, ui);
+    }
+}
+
+/// Opens the colour picker for the Path Options' colour, on the overlay line's colour while it is the default.
+fn pick_path_color(app: &mut PhotocraftApp, ui: &egui::Ui) {
+    let [r, g, b, _] = craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line.0;
+    let rgb = app.ui.tool_options.path_options.color.unwrap_or([r, g, b]).map(|v| f32::from(v) / 255.0);
+    if let Err(message) = crate::color_picker_ui::open_for_target(app, "pathOptionsColor", "Color Picker (Path Color)", rgb) {
+        crate::notices::error(app, message);
     }
 }
 
@@ -283,7 +320,10 @@ fn path_selection_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool, 
 /// whose OK stores the colour in `path_options` ([`PickTarget::PathOptionsColor`](crate::color_picker_ui::PickTarget)).
 fn path_options_gear(app: &mut PhotocraftApp, ui: &mut egui::Ui, open: &mut bool) -> craft::draw::ui::pen::PathOptionsOutput {
     let was = *open;
-    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options)).show(ui, open);
+    let line = Srgba::from(craft::ui::runtime::env::Env::of(ui).tokens.tokens().color.overlay.line);
+    let out = PathOptionsPopover::new(label(tl!("Set additional pen and path options")), bind_tracked!(app.ui.tool_options => path_options))
+        .default_color(line)
+        .show(ui, open);
     if clicked(&out.response) && *open == was {
         *open = !was;
         // The popover was drawn this frame with the old flag: draw it again with the new one.
@@ -476,6 +516,26 @@ fn make_mask(app: &mut PhotocraftApp) -> Result<(), String> {
 /// Whether the Shape tools are in Path mode: a drag adds its outline to the work path.
 pub(crate) fn draws_path(o: &crate::state::ToolOptions) -> bool {
     o.shape_mode == VectorMode::Path
+}
+
+/// The mode a shape tool draws in now: its own, but Pixels instead of Shape while the Quick Mask or an alpha channel is
+/// edited, as the reference application switches it (#33437).
+pub(crate) fn drawing_mode(app: &PhotocraftApp) -> VectorMode {
+    match app.ui.tool_options.shape_mode {
+        VectorMode::Shape if photocraft_engine::channel_cmds::edits_channel(&app.session) => VectorMode::Pixels,
+        mode => mode,
+    }
+}
+
+/// Whether a shape tool's drag paints into the Quick Mask or the targeted alpha channel.
+pub(crate) fn paints_channel(app: &PhotocraftApp) -> bool {
+    !draws_path(&app.ui.tool_options) && photocraft_engine::channel_cmds::edits_channel(&app.session)
+}
+
+/// Whether the selected tool is a shape tool that paints a mask or channel ([`paints_channel`]): the selected shape
+/// layers' handles then neither show nor take the press.
+pub(crate) fn shape_tool_paints_channel(app: &PhotocraftApp) -> bool {
+    is_shape_tool(app.ui.tool) && paints_channel(app)
 }
 
 /// Whether the active layer supplies the selected-shape options.

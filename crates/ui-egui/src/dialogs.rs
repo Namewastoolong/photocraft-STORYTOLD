@@ -758,6 +758,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::perf_report::answer,
     crate::actions::library::answer,
     crate::workspace_ui::answer_reset_par,
+    crate::workspace_ui::answer_delete,
     crate::workspace_ui::answer_replace,
 ];
 
@@ -1317,6 +1318,8 @@ mod paths_export_default_tests;
 mod paths_export_document_bounds_tests;
 pub(crate) mod pattern_fill_ui;
 pub mod preset_group_prompt;
+#[cfg(test)]
+mod proof_setup_absolute_tests;
 #[cfg(test)]
 mod proof_setup_ok_tests;
 pub mod rasterize_prompt;
